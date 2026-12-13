@@ -62,6 +62,8 @@ def trial(image, size, name, seed, folder, custom=None, *, desktop=False, frames
         )
         if desktop:
             workflow = hashlib.sha256(archive + source).hexdigest()
+            # Preserve the inputs even if a renderer dies before producing metrics.
+            write(folder / "inputs.json", {"workflow": workflow, "policy": asdict(policy), "mib": mib})
         remote("tar xf -", data=archive)
         remote(
             f'id -un | sudo -Skp "" bash test/vmm/configure {identity} {policy.args()} && '

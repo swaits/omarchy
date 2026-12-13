@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+from calibration import oom_victims
+
 here = Path(__file__).resolve().parent
 runner = runpy.run_path(str(here / "run"))
 parser = argparse.ArgumentParser(description=__doc__)
@@ -32,11 +34,15 @@ try:
     if not row["safe"]:
         raise RuntimeError("desktop trial recorded an OOM victim")
 except Exception as exc:
+    victims = oom_victims(args.out)
+    if victims:
+        print("Guest OOM evidence", *victims, sep="\n", file=sys.stderr)
     runner["write"](
         args.out / "failure.json",
         {
             "frames": args.frames,
             "error": str(exc),
+            "victims": victims,
             "policy": args.policy,
             "size": args.ram,
             "seed": args.seed,

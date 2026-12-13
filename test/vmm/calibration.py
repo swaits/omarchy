@@ -30,13 +30,28 @@ def summarize(stage):
     }
 
 
+def oom_victims(folder):
+    journal = folder / "kernel.log"
+    if not journal.exists():
+        return []
+    lines = journal.read_text().splitlines()
+    victims = [
+        line for line in lines if "Killed process " in line or ("systemd-oomd[" in line and "Killed " in line)
+    ]
+    return victims or [line for line in lines if "oom-kill:constraint" in line]
+
+
 def audit(folder):
     failure = folder / "failure.json"
     if failure.exists():
         record = json.loads(failure.read_text())
+        inputs = folder / "inputs.json"
         return {
             "trial": folder.name,
             "status": "failed",
+            "workflow": json.loads(inputs.read_text())["workflow"] if inputs.exists() else None,
+            "error": record["error"],
+            "victims": record.get("victims") or oom_victims(folder),
             "frames": record.get("frames", 0),
             **{k: record[k] for k in ("size", "seed", "policy")},
         }

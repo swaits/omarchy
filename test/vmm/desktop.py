@@ -4,6 +4,7 @@ import html
 import json
 import random
 import shutil
+import signal
 import subprocess as sp
 import sys
 import time
@@ -75,8 +76,25 @@ class Chrome:
         )
         self.seq = 0
         self.pending = b""
+        self.call("Target.setDiscoverTargets", discover=True)
+
+    timeout_s = 30
 
     def call(self, method, session=None, **params):
+        # This guest driver runs on the main thread. Bound writes and reads
+        # together, even if unrelated browser events keep arriving.
+        def expired(*_):
+            raise TimeoutError(f"Chrome did not answer {method} within {self.timeout_s}s")
+
+        previous = signal.signal(signal.SIGALRM, expired)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, self.timeout_s)
+            return self._exchange(method, session, params)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
+    def _exchange(self, method, session, params):
         self.seq += 1
         msg = {"id": self.seq, "method": method, "params": params}
         if session:
@@ -91,6 +109,8 @@ class Chrome:
                 self.pending += data
             raw, self.pending = self.pending.split(b"\0", 1)
             reply = json.loads(raw)
+            if reply.get("method") in ("Inspector.targetCrashed", "Target.targetCrashed"):
+                raise RuntimeError(f"Chrome target crashed during {method}")
             if reply.get("id") == self.seq:
                 if "error" in reply:
                     raise RuntimeError(reply["error"])
