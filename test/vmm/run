@@ -44,9 +44,25 @@ def trial(image, size, name, seed, folder, custom=None, *, desktop=False):
         print(f"{size} GiB {name} seed {seed}: {policy}", flush=True)
         files = FILES.copy()
         if desktop:
-            files += ["bin", "test/shell.d/fixtures/idle-shell/exec-log.c"]
+            files += ["bin", "manual/images", "test/vmm/query.c"]
+            sources = sorted(
+                Path.home().glob(".cargo/registry/src/*/libsqlite3-sys-0.39.1/sqlite3/sqlite3.c")
+            )
+            source = Path(os.getenv("VMM_SQLITE", sources[0] if sources else "sqlite3.c")).read_bytes()
+            if (
+                hashlib.sha256(source).hexdigest()
+                != "0c657666d819f261cc4007526ad57e1669de9949df7a8ea847aa284a2bf0ee52"
+            ):
+                raise ValueError("expected pinned SQLite 3.54.1 amalgamation")
+            remote("cat >sqlite3.c", data=source)
             files += ["test/vmm/" + f for f in ("desktop.py", "reader.js", "work.sh")]
-        remote("tar xf -", data=sp.check_output(["tar", "cf", "-", *files], cwd=HERE.parents[1]))
+        archive = sp.check_output(
+            ["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "-cf", "-", *files],
+            cwd=HERE.parents[1],
+        )
+        if desktop:
+            workflow = hashlib.sha256(archive + source).hexdigest()
+        remote("tar xf -", data=archive)
         remote(
             f'id -un | sudo -Skp "" bash test/vmm/configure {identity} {policy.args()} && '
             "systemctl --user daemon-reload && omarchy-toggle-idle stay-awake"
@@ -55,7 +71,7 @@ def trial(image, size, name, seed, folder, custom=None, *, desktop=False):
         if desktop:
             args = shlex.join(["python3", "desktop.py", str(seed), json.dumps(asdict(policy))])
             remote(
-                "cd test/vmm && ln -s ../../bin bin && ln -s ../shell.d/fixtures/idle-shell/exec-log.c exec-log.c"
+                "cd test/vmm && ln -s ../../bin bin && ln -s ../../sqlite3.c sqlite3.c && ln -s ../../manual/images images"
             )
         unit = "app-graphical.slice" if desktop else "session.slice"
         try:
@@ -85,6 +101,8 @@ def trial(image, size, name, seed, folder, custom=None, *, desktop=False):
             )
         )
         row = dict(size=size, mib=mib, name=name, seed=seed, policy=asdict(policy), **metrics)
+        if desktop:
+            row["workflow"] = workflow
         write(folder / "result.json", row)
         if desktop:
             return row

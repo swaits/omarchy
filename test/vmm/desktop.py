@@ -30,14 +30,31 @@ def media_delta(before, after):
     return {"frames": frames, "dropped": drops}
 
 
+def scope(name):
+    return [
+        "systemd-run",
+        "--user",
+        "--scope",
+        "--quiet",
+        "--slice=app-graphical.slice",
+        "--unit=vmm-" + name,
+        "prlimit",
+        "--core=1:1",
+        "--",
+    ]
+
+
 class Chrome:
     def __init__(self, profile):
-        browser = shutil.which("google-chrome") or shutil.which("chromium")
+        browser = (
+            shutil.which("google-chrome-stable") or shutil.which("google-chrome") or shutil.which("chromium")
+        )
         if not browser:
             raise RuntimeError("Chrome or Chromium required")
         self.version = sp.check_output([browser, "--version"], text=True).strip()
         self.proc = sp.Popen(
             [
+                *scope(profile),
                 "bash",
                 "-c",
                 'exec "$@" 3<&0 4>&1 </dev/null >/dev/null',
@@ -92,7 +109,7 @@ class Chrome:
         session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
         for _ in range(200):
             if self.js(session, "location.protocol==='file:' && document.readyState==='complete'"):
-                return session
+                return target, session
             time.sleep(0.05)
         raise RuntimeError("page failed to load")
 
@@ -132,10 +149,12 @@ def replay(seed):
     Path("video.html").write_text('<video id="v" autoplay muted loop width="640" src="clip.webm"></video>')
     browser = Chrome("profile")
     player = Chrome("media")
-    video = player.open(Path("video.html"), window=True)
+    _, video = player.open(Path("video.html"), window=True)
     player.js(video, "v.play().then(()=>true)")
     quality = "(()=>{let q=v.getVideoPlaybackQuality();return [q.totalVideoFrames,q.droppedVideoFrames]})()"
     tabs, stages = [], []
+    pictures = sorted(Path("images").glob("*.webp"))
+    random.Random(seed).shuffle(pictures)
     for count in (6, 18, 36):
         vm = counters()
         opening = time.monotonic()
@@ -143,27 +162,37 @@ def replay(seed):
             i = len(tabs)
             text = "\n".join(p.read_text(errors="replace") for p in docs[i * 18 : (i + 1) * 18])
             path = Path(f"source-{i}.html")
+            gallery = (
+                "".join(f'<img width="640" src="{img}">' for img in pictures[i : i + 5]) if i % 3 == 1 else ""
+            )
             path.write_text(
                 '<textarea id="draft"></textarea><input id="query"><main></main><pre hidden>'
                 + html.escape(text)
-                + '</pre><script src="reader.js"></script>'
+                + "</pre>"
+                + gallery
+                + '<script src="reader.js"></script>'
             )
-            session = browser.open(path)
+            target, session = browser.open(path)
             state = browser.js(session, "state()")
             if not state[2] or not state[3]:
                 raise RuntimeError("source tab did not initialize")
-            tabs.append((session, state))
+            tabs.append((target, state))
+            browser.call("Target.detachFromTarget", sessionId=session)
         before = player.js(video, quality)
+        group = Path("/sys/fs/cgroup") / Path("/proc/self/cgroup").read_text().strip().split("::/")[1]
+        groups = {name: group.parent / f"vmm-{name}.scope" for name in ("profile", "media")}
         start = time.monotonic()
-        work = sp.Popen(["foot", "bash", "work.sh", str(count)], stdout=sp.DEVNULL)
+        work = sp.Popen([*scope(f"build-{count}"), "foot", "bash", "work.sh", str(count)], stdout=sp.DEVNULL)
         times = []
         for i in tab_order(count, seed, count - 1):
-            session, state = tabs[i]
+            target, state = tabs[i]
             t = time.monotonic()
-            browser.call("Page.bringToFront", session)
+            browser.call("Target.activateTarget", targetId=target)
+            session = browser.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
             result = browser.js(session, "interact()")
             check_return(state, result)
             times.append((time.monotonic() - t) * 1000)
+            browser.call("Target.detachFromTarget", sessionId=session)
             time.sleep(0.35)
         if work.wait(timeout=45) or not Path(f"done-{count}").is_file():
             raise RuntimeError("terminal work failed")
@@ -174,6 +203,13 @@ def replay(seed):
             "open_s": start - opening,
             "available_kib": int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]),
             "switch_ms": times,
+            "apps": {
+                name: {
+                    k: int((g / k).read_text())
+                    for k in ("memory.current", "memory.swap.current", "memory.peak")
+                }
+                for name, g in groups.items()
+            },
             "work_s": float(Path(f"done-{count}").read_text()),
             "elapsed_s": elapsed,
             "media": media,
@@ -181,6 +217,9 @@ def replay(seed):
         }
         stages.append(stage)
         print(json.dumps(stage), file=sys.stderr, flush=True)
+    for app in (browser, player):
+        app.call("Browser.close")
+        app.proc.wait(timeout=10)
     return {"browser": browser.version, "stages": stages}
 
 

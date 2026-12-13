@@ -18,6 +18,7 @@ function state() {
   return [token, draft.value, main.childElementCount, !document.hidden];
 }
 async function interact() {
+  for (const img of document.images) { await img.decode(); img.scrollIntoView(); }
   query.focus();
   query.value = "system";
   query.oninput();

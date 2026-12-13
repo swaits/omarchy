@@ -8,6 +8,6 @@ head -n -1 review.sh | cmp - bin/omarchy
 rg --sort path -n 'systemctl' bin | tee "matches-$1" | tail
 test -s "matches-$1"
 if [[ $1 != 6 ]]; then cmp matches-6 "matches-$1"; fi
-cc -O2 -shared -fPIC exec-log.c -o "probe-$1.so" -ldl
-test -s "probe-$1.so"
+cc -Og -g -DSQLITE_ENABLE_FTS5 sqlite3.c query.c -lm -ldl -o "search-$1"
+"./search-$1" <review.sh
 awk -v end="$EPOCHREALTIME" -v start="$start" 'BEGIN {print end-start}' >"done-$1"

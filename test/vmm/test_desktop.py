@@ -25,3 +25,38 @@ class Desktop(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 media_delta([30, 2], end)
         self.assertEqual(media_delta([30, 2], [60, 3]), {"frames": 30, "dropped": 1})
+
+    def test_shortcut_or_frozen_media_cannot_win(self):
+        from calibration import summarize
+
+        stage = {
+            "tabs": 6,
+            "switch_ms": [20] * 6,
+            "elapsed_s": 10,
+            "work_s": 9,
+            "media": {"frames": 300, "dropped": 0},
+            "vm_delta": {"pswpin": 0, "pswpout": 0, "full_us": 0},
+        }
+        self.assertFalse(summarize(stage)["swap_round_trip"])
+        for change in ({"switch_ms": [20] * 5}, {"work_s": 0}, {"switch_ms": [float("nan")] * 6}):
+            with self.assertRaises(ValueError):
+                summarize(stage | change)
+        stalled = summarize(stage | {"media": {"frames": 2, "dropped": 1}})
+        self.assertLess(stalled["delivered_fps"], 1)
+        self.assertFalse(stalled["playback_kept_up"])
+
+    def test_preliminary_or_duplicate_boot_cannot_join_a_comparison(self):
+        from calibration import check_batch
+
+        trial = {
+            "status": "completed",
+            "size": 4,
+            "seed": 41,
+            "policy": "stock",
+            "browser": "c",
+            "workflow": "a",
+        }
+        check_batch([trial, trial | {"size": 2}])
+        for extra in (trial, trial | {"size": 2, "workflow": "b"}, trial | {"size": 12, "browser": "y"}):
+            with self.assertRaises(ValueError):
+                check_batch([trial, extra])

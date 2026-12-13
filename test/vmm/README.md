@@ -173,24 +173,41 @@ Compare these estimates against completed, repeatedly accessed working sets
 at several compressibilities. Record throughput, probe stalls and survival
 during a fixed hold before running the destructive leak test in a fresh VM.
 
-## Combined desktop pilot
+## Combined desktop calibration
 
 Run `prlimit --core=1:1 -- test/vmm/desktop-pilot --ram 4 --policy stock --seed 41 --out ~/vmm-pilot-4g`
-from this checkout after the original study exits. Each invocation needs a new output directory.
-Use the same seed, image, source revision and RAM for paired policies.
+from this checkout. Use a new output directory per boot and one guest at a time.
+The host provides SQLite 3.54.1 as a single C source file. Set `VMM_SQLITE` to
+its absolute path or use the cached libsqlite3-sys 0.39.1 Cargo source. The
+runner checks the SHA-256 before copying it into the guest.
 
-In a fresh, offscreen guest the pilot keeps muted 720p video running alongside
-6, 18 and 36 browser tabs. Each tab runs a local searchable source viewer with
-an unsaved draft. A foot terminal edits a copy with Neovim, searches the source
-tree with ripgrep, and builds a small shared library while tabs reactivate.
-The script checks each draft and document identity, edit, search, compilation,
-media progress and OOM journal. It reports switch times through two animation
-callbacks, elapsed terminal time, frame drops, PSI and paging counters. A failed
-trial leaves a failure record. Keep failures in the comparison.
+Use the same source revision, seed, RAM and image for paired policies. At each
+of 6, 18 and 36 tabs, keep the previous tabs open. Play a muted 720p 30 fps
+loop in Chrome while the foreground browser searches Omarchy source documents,
+decodes illustrations and scrolls. Detach automation between tab visits.
+The browser, media player and each terminal build run in distinct graphical
+scopes. The report records browser and player cgroup memory and swap usage.
+Compare results with matching `workflow` digests and browser versions only.
+Verify that every tab retains its in-memory identity, draft and search result
+count. In foot, edit and verify a script with Neovim, run ripgrep, compile
+SQLite with full-text search and retrieve the edit with the new executable.
 
-These are calibration loads. The viewer is a repeatable local web app, the
-clip is generated, and the build is small. Animation callbacks do not measure
-physical display latency. Validate the mix against actual session footprints,
-tab return times and paging before choosing final loads. A run with no paging
-does not establish swap performance. Keep this test separate from runaway
-survival and never pool the two sets of scores.
+Run `python3 -B test/vmm/calibration.py ~/vmm-pilot-4g` with all trial
+directories as arguments, including failed trials. It reports each stage
+separately. The 27 fps flag describes delivery of at least 90% of the clip's
+nominal rate. Keep slower trials. A round trip means the guest recorded both
+swap reads and writes in that stage, possibly for different pages.
+
+### What the calibration establishes
+
+- Switch time includes activation, attaching the driver, searching and waiting
+  for two animation callbacks. It does not measure physical display latency.
+- The guest uses local data and virtual graphics. There is no network delay,
+  live conferencing, personal browser profile or guaranteed GPU acceleration.
+- Inspect the time for the terminal job, app memory and observed paging
+  alongside switch latency. Tab count alone does not specify memory pressure.
+  An idle tier can establish overhead, but cannot select a swap backend.
+- Use identical loads across RAM tiers. Check the session mix against real
+  work and repeat seeds before selecting optimization loads. Do not pool
+  these application trials with the previous runaway test or infer useful
+  capacity from a last allocation before OOM.
