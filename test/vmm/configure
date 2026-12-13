@@ -1,0 +1,29 @@
+#!/bin/bash
+# Run only inside a disposable Omarchy CI guest. The host passes its unique UUID.
+set -euo pipefail
+[[ $(systemd-detect-virt) == kvm && $(cat /sys/class/dmi/id/product_uuid) == "$1" ]]
+shift
+swap=$1 size=$2 codec=$3 ttl=$4 dirty=$5 cap=$6
+# The pinned release image predates #22995 and #22996. Use the same baseline
+# in every arm, including the pressure-only kill and hard session protection.
+install -Dm644 default/systemd/user/app.slice.d/10-oomd.conf /usr/lib/systemd/user/app.slice.d/10-oomd.conf
+cp -R etc/systemd/{system,user}/ /etc/systemd/
+systemctl daemon-reload
+systemctl is-active --quiet systemd-oomd
+[[ $(cat /sys/module/zswap/parameters/enabled) == N ]]
+(( $(cat /sys/kernel/mm/lru_gen/enabled) & 1 ))
+echo "$ttl" >/sys/kernel/mm/lru_gen/min_ttl_ms
+background=$((dirty / 4))
+sysctl -q -w vm.swappiness="$swap" vm.dirty_bytes=$((dirty * 1048576)) \
+  vm.dirty_background_bytes=$((background * 1048576)) vm.page-cluster=0 \
+  vm.watermark_boost_factor=0 vm.watermark_scale_factor=125 vm.dirty_writeback_centisecs=1500
+# Start each arm with an empty zram device, even when its size is unchanged.
+swapoff -a
+modprobe zram
+echo "$codec" >/sys/block/zram0/comp_algorithm
+echo "$size"M >/sys/block/zram0/disksize
+mkswap -q /dev/zram0
+swapon -p 100 --discard=pages /dev/zram0
+dir=/run/systemd/user/app-graphical.slice.d
+mkdir -p "$dir"
+printf '[Slice]\nMemoryMax=%s\n' "$([[ $cap == 0 ]] && echo infinity || echo "${cap}M")" >"$dir/10-omarchy-high-memory.conf"

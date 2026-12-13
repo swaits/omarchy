@@ -1,0 +1,253 @@
+#!/usr/bin/python3
+import argparse
+import hashlib
+import json
+import os
+import platform
+import resource
+import shlex
+import shutil
+import signal
+import subprocess as sp
+import sys
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from machine import boot, image_dir
+from policy import curve, profiles
+from score import front, scores
+
+HERE = Path(__file__).resolve().parent
+FILES = ["test/vmm/" + f for f in ("guest.py", "worker.py", "policy.py", "configure")] + [
+    "default/systemd/user/app.slice.d/10-oomd.conf",
+    "etc/systemd/user/session.slice.d/10-omarchy.conf",
+    "etc/systemd/system/user.slice.d/10-omarchy-memory.conf",
+    "etc/systemd/system/user-.slice.d/10-omarchy-memory.conf",
+    "etc/systemd/system/user@.service.d/20-omarchy-memory.conf",
+]
+
+
+def trial(image, size, name, seed, folder, custom=None):
+    folder.mkdir(parents=True, exist_ok=True)
+    with boot(image, size * 1024, folder / "boot.log") as (ssh, identity):
+
+        def remote(cmd, timeout=30, data=None):
+            return sp.run(
+                ssh + [cmd], input=data, stdout=sp.PIPE, check=True, timeout=timeout
+            ).stdout.decode()
+
+        mib = int(remote("awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo"))
+        plan = profiles(mib)
+        policy = custom(mib) if custom else plan[name]
+        print(f"{size} GiB {name} seed {seed}: {policy}", flush=True)
+        remote("tar xf -", data=sp.check_output(["tar", "cf", "-", *FILES], cwd=HERE.parents[1]))
+        remote(
+            f'id -un | sudo -Skp "" bash test/vmm/configure {identity} {policy.args()} && '
+            "systemctl --user daemon-reload && omarchy-toggle-idle stay-awake"
+        )
+        args = shlex.join(["python3", "guest.py", str(mib), str(seed), json.dumps(asdict(policy))])
+        try:
+            raw = remote(
+                "cd test/vmm && systemd-run --user --quiet --pipe --wait --collect "
+                "--slice=session.slice --same-dir prlimit --core=1:1 -- " + args,
+                240,
+            )
+            metrics = json.loads(raw)
+        finally:
+            journal = remote("journalctl -b -k --no-pager; journalctl -b -u systemd-oomd --no-pager")
+            (folder / "kernel.log").write_text(journal)
+        kills = [
+            line
+            for line in journal.splitlines()
+            if "oom-kill:constraint" in line or ("systemd-oomd[" in line and "Killed " in line)
+        ]
+        metrics["victims"] = kills
+        metrics["safe"] = (
+            bool(kills)
+            and metrics["idle_alive"]
+            and all("vmm-leak.service" in line for line in kills)
+            and metrics["leak_exit"] not in (None, 0)
+        )
+        row = dict(size=size, mib=mib, name=name, seed=seed, policy=asdict(policy), **metrics)
+        write(folder / "result.json", row)
+        print(f"  worst {metrics['worst_ms']:.1f} ms, safe={metrics['safe']}", flush=True)
+        return row
+
+
+def write(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def search(generations, evaluate):
+    with tempfile.TemporaryDirectory() as target:
+        sp.run(["cargo", "build", "--locked", "--target-dir", target], check=True, cwd=HERE / "search")
+        with sp.Popen(
+            [target + "/debug/vmm-search", str(generations)], text=True, stdin=sp.PIPE, stdout=sp.PIPE
+        ) as opt:
+            for line in opt.stdout:
+                score = evaluate("-".join(line.split()))
+                print(*(score or [1e12] * 3), file=opt.stdin, flush=True)
+            if opt.wait():
+                raise RuntimeError("optimizer failed")
+
+
+def available():
+    return int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]) // 1048576
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Compare memory policies in fresh disposable Omarchy guests."
+    )
+    parser.add_argument("--ram", type=int, nargs="+", default=[2, 4, 8, 12, 16], metavar="GiB")
+    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--out", type=Path, default=Path("vmm-results"))
+    parser.add_argument("--individual", action="store_true", help="also isolate each change")
+    parser.add_argument("--search", type=int, metavar="GENERATIONS", help="run heuropt after the comparison")
+    parser.add_argument("--validate", action="store_true", help="retest saved finalists with fresh seeds")
+    parser.add_argument("--plan", action="store_true", help="show budget without booting")
+    args = parser.parse_args()
+    sizes = sorted(set(args.ram))
+    if min(sizes) < 2 or args.repeats < 1 or (args.search is not None and args.search < 0):
+        parser.error("minimum 2 GiB, one repeat, zero or more generations")
+    if args.validate and (args.search is not None or args.individual):
+        parser.error("validation reads a completed comparison or search")
+    out = args.out.resolve()
+    names = ["stock", "combined"]
+    if args.individual:
+        names.extend(["swappiness", "zram", "mglru", "writeback", "cap"])
+    if args.validate:
+        saved = json.loads((out / "report.json").read_text())
+        if saved["sizes"] != sizes:
+            parser.error("use the original RAM sizes")
+        names = list(dict.fromkeys(["stock", *saved["front"]]))
+        if len(names) < 2:
+            parser.error("no surviving alternative on the measured front")
+    if args.repeats >= 100000:
+        parser.error("too many repeats")
+    for name in names:
+        if name not in profiles(4096) and (
+            len(name.split("-")) != 7 or not all(v.isdecimal() for v in name.split("-"))
+        ):
+            parser.error("invalid curve in saved report")
+    seeds = list(range(100041 if args.validate else 41, (100041 if args.validate else 41) + args.repeats))
+    count = len(sizes) * len(seeds) * (len(names) + (6 * (1 + args.search) if args.search is not None else 0))
+    print(
+        f"Up to {count} fresh boots, roughly {count * 35 / 60:.0f}–{count} minutes on the pilot host. "
+        f"Host available: {available()} GiB. Results in {out}",
+        flush=True,
+    )
+    if args.plan:
+        return
+    if os.geteuid() == 0 or not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        parser.error("run as a normal user with access to /dev/kvm")
+    if max(sizes) + 4 > available():
+        parser.error("leave at least 4 GiB of available RAM for the host")
+    cached = Path.home() / ".cache/omarchy-vmm/bin"
+    if cached.is_dir():
+        os.environ["PATH"] = str(cached) + os.pathsep + os.environ["PATH"]
+    if args.search is not None and not shutil.which("cargo"):
+        parser.error("search requires Cargo")
+    for name in ["qemu-system-x86_64", "qemu-img", "ssh", "ssh-keygen", "curl", "tar"]:
+        if not shutil.which(name):
+            parser.error("missing " + name)
+    out.mkdir(parents=True, exist_ok=True)
+    import fcntl
+
+    with (out / ".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        execute(args, parser, out, sizes, seeds, names)
+
+
+def execute(args, parser, out, sizes, seeds, names):
+    digest = hashlib.sha256()
+    for path in [HERE.parents[1] / p for p in FILES] + [
+        HERE / f for f in ("machine.py", "run", "score.py", "search/src/main.rs", "search/Cargo.lock")
+    ]:
+        digest.update(path.read_bytes())
+    manifest = {
+        "version": digest.hexdigest(),
+        "kernel": platform.release(),
+        "cpu": Path("/proc/cpuinfo").read_text().split("model name")[1].splitlines()[0],
+        "qemu": sp.check_output(["qemu-system-x86_64", "--version"], text=True).splitlines()[0],
+    }
+    meta = out / "environment.json"
+    if meta.exists() and json.loads(meta.read_text()) != manifest:
+        parser.error("environment or harness changed, choose a fresh --out directory")
+    write(meta, manifest)
+    image = image_dir()
+    archive = {}
+    report = out / ("validation.json" if args.validate else "report.json")
+
+    def evaluate(name):
+        if name in archive:
+            return archive[name]["scores"]
+        rows = {}
+        for size in sizes:
+            for seed in seeds:
+                key = size, seed
+                if available() < size + 4:
+                    raise RuntimeError("insufficient host headroom, close apps and resume")
+                folder = out / f"{size}G" / str(seed) / name
+                path = folder / "result.json"
+                custom = (lambda m: curve(m, name)) if name[0].isdigit() else None
+                if name != "stock":
+                    base = archive["stock"]["runs"][key]
+                    mib = base["mib"]
+                    expected = asdict(custom(mib) if custom else profiles(mib)[name])
+                    same = next(
+                        (a["runs"][key] for a in archive.values() if a["runs"][key]["policy"] == expected),
+                        None,
+                    )
+                    if same:
+                        rows[key] = same
+                        continue
+                row = (
+                    json.loads(path.read_text())
+                    if path.exists()
+                    else trial(image, size, name, seed, folder, custom)
+                )
+                if name == "stock":
+                    mib = row["mib"]
+                    expected = asdict(profiles(mib)["stock"])
+                if (row["size"], row["seed"], row["name"], row["mib"], row["policy"]) != (
+                    size,
+                    seed,
+                    name,
+                    mib,
+                    expected,
+                ):
+                    raise RuntimeError(f"incomparable guest at {path}")
+                rows[key] = row
+        archive[name] = {"runs": rows, "scores": scores(rows, sizes, seeds)}
+        table = {n: a["scores"] for n, a in archive.items()}
+        per_size = {s: front({n: scores(a["runs"], [s], seeds) for n, a in archive.items()}) for s in sizes}
+        write(
+            report,
+            {
+                "sizes": sizes,
+                "seeds": seeds,
+                "scores": table,
+                "front": front(table),
+                "by_ram": per_size,
+                "sources": {n: [r["name"] for r in a["runs"].values()] for n, a in archive.items()},
+            },
+        )
+        return table[name]
+
+    for name in names:
+        evaluate(name)
+    if args.search is not None:
+        search(args.search, evaluate)
+    print("Observed Pareto front:", ", ".join(json.loads(report.read_text())["front"]) or "none")
+    print(report)
+
+
+if __name__ == "__main__":
+    resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    main()
