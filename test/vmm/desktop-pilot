@@ -17,6 +17,7 @@ parser.add_argument("--out", type=Path, required=True)
 parser.add_argument("--ram", type=int, default=4)
 parser.add_argument("--seed", type=int, default=41)
 parser.add_argument("--policy", choices=runner["profiles"](4096), default="stock")
+parser.add_argument("--frames", type=int, default=0, choices=(0, 540, 900, 1260))
 args = parser.parse_args()
 if os.geteuid() == 0 or not 2 <= args.ram <= runner["available"]() - 4:
     parser.error("requires a normal user and 4 GiB host reserve")
@@ -25,13 +26,21 @@ if sp.run(["systemctl", "--user", "is-active", "--quiet", "omarchy-vmm-study"], 
 os.environ["PATH"] = str(Path.home() / ".cache/omarchy-vmm/bin") + os.pathsep + os.environ["PATH"]
 args.out.mkdir(parents=True, exist_ok=False)
 try:
-    row = runner["trial"](runner["image_dir"](), args.ram, args.policy, args.seed, args.out, desktop=True)
+    row = runner["trial"](
+        runner["image_dir"](), args.ram, args.policy, args.seed, args.out, desktop=True, frames=args.frames
+    )
     if not row["safe"]:
         raise RuntimeError("desktop trial recorded an OOM victim")
 except Exception as exc:
     runner["write"](
         args.out / "failure.json",
-        {"error": str(exc), "policy": args.policy, "size": args.ram, "seed": args.seed},
+        {
+            "frames": args.frames,
+            "error": str(exc),
+            "policy": args.policy,
+            "size": args.ram,
+            "seed": args.seed,
+        },
     )
     raise
 print(json.dumps(row, indent=2))

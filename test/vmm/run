@@ -29,7 +29,7 @@ FILES = ["test/vmm/" + f for f in ("guest.py", "worker.py", "policy.py", "config
 ]
 
 
-def trial(image, size, name, seed, folder, custom=None, *, desktop=False):
+def trial(image, size, name, seed, folder, custom=None, *, desktop=False, frames=0):
     folder.mkdir(parents=True, exist_ok=True)
     with boot(image, size * 1024, folder / "boot.log") as (ssh, identity):
 
@@ -55,7 +55,7 @@ def trial(image, size, name, seed, folder, custom=None, *, desktop=False):
             ):
                 raise ValueError("expected pinned SQLite 3.54.1 amalgamation")
             remote("cat >sqlite3.c", data=source)
-            files += ["test/vmm/" + f for f in ("desktop.py", "reader.js", "work.sh")]
+            files += ["test/vmm/" + f for f in ("desktop.py", "reader.js", "work.sh", "export.py")]
         archive = sp.check_output(
             ["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "-cf", "-", *files],
             cwd=HERE.parents[1],
@@ -69,7 +69,7 @@ def trial(image, size, name, seed, folder, custom=None, *, desktop=False):
         )
         args = shlex.join(["python3", "guest.py", str(mib), str(seed), json.dumps(asdict(policy))])
         if desktop:
-            args = shlex.join(["python3", "desktop.py", str(seed), json.dumps(asdict(policy))])
+            args = shlex.join(["python3", "desktop.py", str(seed), json.dumps(asdict(policy)), str(frames)])
             remote(
                 "cd test/vmm && ln -s ../../bin bin && ln -s ../../sqlite3.c sqlite3.c && ln -s ../../manual/images images"
             )
@@ -78,7 +78,7 @@ def trial(image, size, name, seed, folder, custom=None, *, desktop=False):
             raw = remote(
                 "cd test/vmm && systemd-run --user --quiet --pipe --wait --collect "
                 f"--slice={unit} --same-dir prlimit --core=1:1 -- " + args,
-                240,
+                420 if frames else 240,
             )
             metrics = json.loads(raw)
         finally:

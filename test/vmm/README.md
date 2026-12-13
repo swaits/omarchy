@@ -211,3 +211,29 @@ swap reads and writes in that stage, possibly for different pages.
   work and repeat seeds before selecting optimization loads. Do not pool
   these application trials with the previous runaway test or infer useful
   capacity from a last allocation before OOM.
+
+### Media export calibration
+
+The ordinary desktop trace stays identical across sizes. Add `--frames 540`,
+`--frames 900` or `--frames 1260` to the pilot for an additional media-editing
+task at 36 tabs. FFmpeg upscales the repeated test clip onto a 3840×2160
+timeline, reverses it, and produces a 720p VP8 proxy. Reversal buffers decoded
+frames. This is a specific editing task with highly compressible generated
+content. It cannot stand in for typical browsing or every kind of footage.
+
+The guest compares 64×36 grayscale frame checksums in reverse order before
+encoding and verifies the proxy's decoded frame count. It starts foreground
+work when approximately 360 input frames remain. The export record includes
+the number of tab returns started while FFmpeg was alive, observed cgroup
+memory peak, largest sampled swap usage and total time through verification.
+Video playback and wall time use the same foreground interval.
+
+Run `prlimit --core=1:1 -- python3 -B test/vmm/desktop_pairs.py NEW_DIRECTORY`
+for two exploratory blocks. The common desktop trace runs on 2, 4, 8, 12
+and 16 GiB. The additional export cases use 540, 900 and 1260 frames on 8,
+12 and 16 GiB respectively. Compare within each RAM size and frame count.
+Never interpret a difference across clip lengths as a RAM or policy effect.
+Each block shuffles the load order. Each policy goes first once per load.
+Review failed boots, host swap changes, delivered frames, tab latency,
+build duration and actual swap traffic before interpreting the comparison.
+Two blocks check feasibility and variability, not statistical significance.

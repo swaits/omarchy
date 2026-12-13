@@ -121,7 +121,9 @@ def counters():
     return data
 
 
-def replay(seed):
+def replay(seed, frames):
+    import export
+
     # Pinned repository documents. Each tab has its own JS heap and editable draft.
     docs = sorted(Path("bin").glob("omarchy*"))
     random.Random(seed).shuffle(docs)
@@ -178,13 +180,34 @@ def replay(seed):
                 raise RuntimeError("source tab did not initialize")
             tabs.append((target, state))
             browser.call("Target.detachFromTarget", sessionId=session)
-        before = player.js(video, quality)
         group = Path("/sys/fs/cgroup") / Path("/proc/self/cgroup").read_text().strip().split("::/")[1]
         groups = {name: group.parent / f"vmm-{name}.scope" for name in ("profile", "media")}
+        job = None
+        extra = {}
+        if count == 36 and frames:
+            launched = time.monotonic()
+            job = export.export(scope("export"), frames)
+            export.ready(job, frames)
+            extra = {
+                "frames": frames,
+                "lead_s": time.monotonic() - launched,
+                "overlap": 0,
+                "peak_bytes": 0,
+                "swapped_bytes": 0,
+            }
+            cgroup = group.parent / "vmm-export.scope"
+        before = player.js(video, quality)
         start = time.monotonic()
         work = sp.Popen([*scope(f"build-{count}"), "foot", "bash", "work.sh", str(count)], stdout=sp.DEVNULL)
         times = []
         for i in tab_order(count, seed, count - 1):
+            if job and job.poll() is None:
+                extra["overlap"] += 1
+                for key, stat in (("peak_bytes", "memory.peak"), ("swapped_bytes", "memory.swap.current")):
+                    try:
+                        extra[key] = max(extra[key], int((cgroup / stat).read_text()))
+                    except FileNotFoundError:
+                        pass
             target, state = tabs[i]
             t = time.monotonic()
             browser.call("Target.activateTarget", targetId=target)
@@ -196,9 +219,13 @@ def replay(seed):
             time.sleep(0.35)
         if work.wait(timeout=45) or not Path(f"done-{count}").is_file():
             raise RuntimeError("terminal work failed")
+        if job:
+            export.finish(job, frames)
+            extra["verified_s"] = time.monotonic() - launched
         elapsed = time.monotonic() - start
         media = media_delta(before, player.js(video, quality))
         stage = {
+            "export": extra,
             "tabs": count,
             "open_s": start - opening,
             "available_kib": int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]),
@@ -232,4 +259,4 @@ if __name__ == "__main__":
     from guest import Policy, verify
 
     verify(Policy(**json.loads(sys.argv[2])))
-    print(json.dumps(replay(int(sys.argv[1]))))
+    print(json.dumps(replay(int(sys.argv[1]), int(sys.argv[3]))))

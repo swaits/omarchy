@@ -17,6 +17,7 @@ def summarize(stage):
     fps = (media["frames"] - media["dropped"]) / elapsed
     return {
         "tabs": len(times),
+        "export": stage.get("export", {}),
         "p95_ms": times[math.ceil(len(times) * 0.95) - 1],
         "worst_ms": times[-1],
         "work_s": work,
@@ -36,6 +37,7 @@ def audit(folder):
         return {
             "trial": folder.name,
             "status": "failed",
+            "frames": record.get("frames", 0),
             **{k: record[k] for k in ("size", "seed", "policy")},
         }
     record = json.loads((folder / "result.json").read_text())
@@ -48,12 +50,18 @@ def audit(folder):
         "policy": record["name"],
         "status": "completed" if record["safe"] and not record["victims"] else "unsafe",
         "browser": record["browser"],
+        "frames": record["stages"][-1].get("export", {}).get("frames", 0),
         "workflow": record.get("workflow", "initial-pilot"),
         "stages": [summarize(s) for s in record["stages"]],
     }
 
 
 def check_batch(records):
+    lengths = {}
+    for row in records:
+        frames = row.get("frames", 0)
+        if lengths.setdefault(row["size"], frames) != frames:
+            raise ValueError("different export lengths at the same RAM tier")
     completed = [r for r in records if r["status"] != "failed"]
     if len({(r["workflow"], r["browser"]) for r in completed}) > 1:
         raise ValueError("workload or browser changed, report batches separately")
