@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+"""One offscreen guest per policy and seed. Keep application trials separate from leak scores."""
+
+import argparse
+import json
+import os
+import runpy
+import subprocess as sp
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+here = Path(__file__).resolve().parent
+runner = runpy.run_path(str(here / "run"))
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--out", type=Path, required=True)
+parser.add_argument("--ram", type=int, default=4)
+parser.add_argument("--seed", type=int, default=41)
+parser.add_argument("--policy", choices=runner["profiles"](4096), default="stock")
+args = parser.parse_args()
+if os.geteuid() == 0 or not 2 <= args.ram <= runner["available"]() - 4:
+    parser.error("requires a normal user and 4 GiB host reserve")
+if sp.run(["systemctl", "--user", "is-active", "--quiet", "omarchy-vmm-study"], check=False).returncode == 0:
+    parser.error("wait for the active study to finish")
+os.environ["PATH"] = str(Path.home() / ".cache/omarchy-vmm/bin") + os.pathsep + os.environ["PATH"]
+args.out.mkdir(parents=True, exist_ok=False)
+try:
+    row = runner["trial"](runner["image_dir"](), args.ram, args.policy, args.seed, args.out, desktop=True)
+    if not row["safe"]:
+        raise RuntimeError("desktop trial recorded an OOM victim")
+except Exception as exc:
+    runner["write"](
+        args.out / "failure.json",
+        {"error": str(exc), "policy": args.policy, "size": args.ram, "seed": args.seed},
+    )
+    raise
+print(json.dumps(row, indent=2))

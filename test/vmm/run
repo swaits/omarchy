@@ -29,7 +29,7 @@ FILES = ["test/vmm/" + f for f in ("guest.py", "worker.py", "policy.py", "config
 ]
 
 
-def trial(image, size, name, seed, folder, custom=None):
+def trial(image, size, name, seed, folder, custom=None, *, desktop=False):
     folder.mkdir(parents=True, exist_ok=True)
     with boot(image, size * 1024, folder / "boot.log") as (ssh, identity):
 
@@ -42,16 +42,26 @@ def trial(image, size, name, seed, folder, custom=None):
         plan = profiles(mib)
         policy = custom(mib) if custom else plan[name]
         print(f"{size} GiB {name} seed {seed}: {policy}", flush=True)
-        remote("tar xf -", data=sp.check_output(["tar", "cf", "-", *FILES], cwd=HERE.parents[1]))
+        files = FILES.copy()
+        if desktop:
+            files += ["bin", "test/shell.d/fixtures/idle-shell/exec-log.c"]
+            files += ["test/vmm/" + f for f in ("desktop.py", "reader.js", "work.sh")]
+        remote("tar xf -", data=sp.check_output(["tar", "cf", "-", *files], cwd=HERE.parents[1]))
         remote(
             f'id -un | sudo -Skp "" bash test/vmm/configure {identity} {policy.args()} && '
             "systemctl --user daemon-reload && omarchy-toggle-idle stay-awake"
         )
         args = shlex.join(["python3", "guest.py", str(mib), str(seed), json.dumps(asdict(policy))])
+        if desktop:
+            args = shlex.join(["python3", "desktop.py", str(seed), json.dumps(asdict(policy))])
+            remote(
+                "cd test/vmm && ln -s ../../bin bin && ln -s ../shell.d/fixtures/idle-shell/exec-log.c exec-log.c"
+            )
+        unit = "app-graphical.slice" if desktop else "session.slice"
         try:
             raw = remote(
                 "cd test/vmm && systemd-run --user --quiet --pipe --wait --collect "
-                "--slice=session.slice --same-dir prlimit --core=1:1 -- " + args,
+                f"--slice={unit} --same-dir prlimit --core=1:1 -- " + args,
                 240,
             )
             metrics = json.loads(raw)
@@ -65,13 +75,19 @@ def trial(image, size, name, seed, folder, custom=None):
         ]
         metrics["victims"] = kills
         metrics["safe"] = (
-            bool(kills)
-            and metrics["idle_alive"]
-            and all("vmm-leak.service" in line for line in kills)
-            and metrics["leak_exit"] not in (None, 0)
+            not kills
+            if desktop
+            else (
+                bool(kills)
+                and metrics["idle_alive"]
+                and all("vmm-leak.service" in line for line in kills)
+                and metrics["leak_exit"] not in (None, 0)
+            )
         )
         row = dict(size=size, mib=mib, name=name, seed=seed, policy=asdict(policy), **metrics)
         write(folder / "result.json", row)
+        if desktop:
+            return row
         print(f"  worst {metrics['worst_ms']:.1f} ms, safe={metrics['safe']}", flush=True)
         return row
 

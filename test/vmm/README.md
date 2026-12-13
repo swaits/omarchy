@@ -172,3 +172,25 @@ and subtract the RAM used by the cache. Exclude hibernation-only space.
 Compare these estimates against completed, repeatedly accessed working sets
 at several compressibilities. Record throughput, probe stalls and survival
 during a fixed hold before running the destructive leak test in a fresh VM.
+
+## Combined desktop pilot
+
+Run `prlimit --core=1:1 -- test/vmm/desktop-pilot --ram 4 --policy stock --seed 41 --out ~/vmm-pilot-4g`
+from this checkout after the original study exits. Each invocation needs a new output directory.
+Use the same seed, image, source revision and RAM for paired policies.
+
+In a fresh, offscreen guest the pilot keeps muted 720p video running alongside
+6, 18 and 36 browser tabs. Each tab runs a local searchable source viewer with
+an unsaved draft. A foot terminal edits a copy with Neovim, searches the source
+tree with ripgrep, and builds a small shared library while tabs reactivate.
+The script checks each draft and document identity, edit, search, compilation,
+media progress and OOM journal. It reports switch times through two animation
+callbacks, elapsed terminal time, frame drops, PSI and paging counters. A failed
+trial leaves a failure record. Keep failures in the comparison.
+
+These are calibration loads. The viewer is a repeatable local web app, the
+clip is generated, and the build is small. Animation callbacks do not measure
+physical display latency. Validate the mix against actual session footprints,
+tab return times and paging before choosing final loads. A run with no paging
+does not establish swap performance. Keep this test separate from runaway
+survival and never pool the two sets of scores.

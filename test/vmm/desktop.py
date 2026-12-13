@@ -1,0 +1,196 @@
+"""Guest-only desktop replay. Chrome uses its private debugging pipe, never a TCP port."""
+
+import html
+import json
+import random
+import shutil
+import subprocess as sp
+import sys
+import time
+from pathlib import Path
+
+
+def tab_order(n, seed, active):
+    order = list(range(n))
+    random.Random(seed).shuffle(order)
+    if order[0] == active:
+        order.reverse()
+    return order
+
+
+def check_return(expected, actual):
+    if actual != expected:
+        raise RuntimeError("tab reloaded, hidden, lost edits or returned incorrect content")
+
+
+def media_delta(before, after):
+    frames, drops = (b - a for a, b in zip(before, after))
+    if drops < 0 or frames <= drops:
+        raise RuntimeError("video did not advance")
+    return {"frames": frames, "dropped": drops}
+
+
+class Chrome:
+    def __init__(self, profile):
+        browser = shutil.which("google-chrome") or shutil.which("chromium")
+        if not browser:
+            raise RuntimeError("Chrome or Chromium required")
+        self.version = sp.check_output([browser, "--version"], text=True).strip()
+        self.proc = sp.Popen(
+            [
+                "bash",
+                "-c",
+                'exec "$@" 3<&0 4>&1 </dev/null >/dev/null',
+                "chrome",
+                browser,
+                "--remote-debugging-pipe",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--mute-audio",
+                "--disable-background-networking",
+                "--autoplay-policy=no-user-gesture-required",
+                "--user-data-dir=" + str(Path(profile).resolve()),
+                "about:blank",
+            ],
+            stdin=sp.PIPE,
+            stdout=sp.PIPE,
+            stderr=sys.stderr,
+        )
+        self.seq = 0
+        self.pending = b""
+
+    def call(self, method, session=None, **params):
+        self.seq += 1
+        msg = {"id": self.seq, "method": method, "params": params}
+        if session:
+            msg["sessionId"] = session
+        self.proc.stdin.write(json.dumps(msg).encode() + b"\0")
+        self.proc.stdin.flush()
+        while True:
+            while b"\0" not in self.pending:
+                data = self.proc.stdout.read1(65536)
+                if not data:
+                    raise RuntimeError("browser disconnected")
+                self.pending += data
+            raw, self.pending = self.pending.split(b"\0", 1)
+            reply = json.loads(raw)
+            if reply.get("id") == self.seq:
+                if "error" in reply:
+                    raise RuntimeError(reply["error"])
+                return reply["result"]
+
+    def js(self, session, code):
+        result = self.call(
+            "Runtime.evaluate", session, expression=code, awaitPromise=True, returnByValue=True
+        )
+        if "exceptionDetails" in result:
+            raise RuntimeError(result["exceptionDetails"])
+        return result["result"]["value"]
+
+    def open(self, path, window=False):
+        target = self.call("Target.createTarget", url=path.resolve().as_uri(), newWindow=window)["targetId"]
+        session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+        for _ in range(200):
+            if self.js(session, "location.protocol==='file:' && document.readyState==='complete'"):
+                return session
+            time.sleep(0.05)
+        raise RuntimeError("page failed to load")
+
+
+def counters():
+    vm = dict(line.split() for line in Path("/proc/vmstat").read_text().splitlines())
+    data = {k: int(vm[k]) for k in ("pswpin", "pswpout", "workingset_refault_file", "pgmajfault")}
+    data["full_us"] = int(Path("/proc/pressure/memory").read_text().split("total=")[-1])
+    return data
+
+
+def replay(seed):
+    # Pinned repository documents. Each tab has its own JS heap and editable draft.
+    docs = sorted(Path("bin").glob("omarchy*"))
+    random.Random(seed).shuffle(docs)
+    sp.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=1280x720:rate=30",
+            "-t",
+            "6",
+            "-c:v",
+            "libvpx",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+            "clip.webm",
+        ],
+        check=True,
+    )
+    Path("video.html").write_text('<video id="v" autoplay muted loop width="640" src="clip.webm"></video>')
+    browser = Chrome("profile")
+    player = Chrome("media")
+    video = player.open(Path("video.html"), window=True)
+    player.js(video, "v.play().then(()=>true)")
+    quality = "(()=>{let q=v.getVideoPlaybackQuality();return [q.totalVideoFrames,q.droppedVideoFrames]})()"
+    tabs, stages = [], []
+    for count in (6, 18, 36):
+        vm = counters()
+        opening = time.monotonic()
+        while len(tabs) < count:
+            i = len(tabs)
+            text = "\n".join(p.read_text(errors="replace") for p in docs[i * 18 : (i + 1) * 18])
+            path = Path(f"source-{i}.html")
+            path.write_text(
+                '<textarea id="draft"></textarea><input id="query"><main></main><pre hidden>'
+                + html.escape(text)
+                + '</pre><script src="reader.js"></script>'
+            )
+            session = browser.open(path)
+            state = browser.js(session, "state()")
+            if not state[2] or not state[3]:
+                raise RuntimeError("source tab did not initialize")
+            tabs.append((session, state))
+        before = player.js(video, quality)
+        start = time.monotonic()
+        work = sp.Popen(["foot", "bash", "work.sh", str(count)], stdout=sp.DEVNULL)
+        times = []
+        for i in tab_order(count, seed, count - 1):
+            session, state = tabs[i]
+            t = time.monotonic()
+            browser.call("Page.bringToFront", session)
+            result = browser.js(session, "interact()")
+            check_return(state, result)
+            times.append((time.monotonic() - t) * 1000)
+            time.sleep(0.35)
+        if work.wait(timeout=45) or not Path(f"done-{count}").is_file():
+            raise RuntimeError("terminal work failed")
+        elapsed = time.monotonic() - start
+        media = media_delta(before, player.js(video, quality))
+        stage = {
+            "tabs": count,
+            "open_s": start - opening,
+            "available_kib": int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]),
+            "switch_ms": times,
+            "work_s": float(Path(f"done-{count}").read_text()),
+            "elapsed_s": elapsed,
+            "media": media,
+            "vm_delta": {k: v - vm[k] for k, v in counters().items()},
+        }
+        stages.append(stage)
+        print(json.dumps(stage), file=sys.stderr, flush=True)
+    return {"browser": browser.version, "stages": stages}
+
+
+if __name__ == "__main__":
+    if (
+        sp.check_output(["systemd-detect-virt"], text=True).strip() != "kvm"
+        or "/app-graphical.slice/" not in Path("/proc/self/cgroup").read_text()
+    ):
+        sys.exit("guest graphical scope required")
+    from guest import Policy, verify
+
+    verify(Policy(**json.loads(sys.argv[2])))
+    print(json.dumps(replay(int(sys.argv[1]))))
