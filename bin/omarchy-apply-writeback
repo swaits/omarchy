@@ -1,0 +1,57 @@
+#!/bin/bash
+
+# omarchy:summary=Scale dirty page limits before systemd-sysctl applies local overrides
+# omarchy:hidden=true
+# omarchy:requires-sudo=true
+
+set -euo pipefail
+
+if (( $# > 0 )); then
+  echo "Usage: $(basename "$0")" >&2
+  exit 2
+fi
+
+# Only raise the ceiling when every backing disk reports non-rotational
+# storage. Follow LUKS/LVM parents and strip the btrfs subvolume suffix.
+fast_root() {
+  local source
+  source=$(findmnt -nro SOURCE /) || return 1
+  source=${source%%\[*}
+  [[ $source == /dev/* ]] || return 1
+  lsblk -srno TYPE,ROTA,NAME "$source" |
+    awk '$1 == "disk" { disks++; if ($2 != "0" || $3 ~ /^mmcblk/) slow++ }
+         END { exit (!disks || slow) }'
+}
+
+dir=${OMARCHY_SYSCTL_DIR:-/run/sysctl.d}
+conf="$dir/90-omarchy-writeback.conf"
+meminfo=${OMARCHY_MEMINFO:-/proc/meminfo}
+total_kib=$(awk '$1 == "MemTotal:" { print $2; exit }' "$meminfo" 2>/dev/null || true)
+if [[ ! $total_kib =~ ^[1-9][0-9]{0,14}$ ]]; then
+  rm -f "$conf"
+  exit 0
+fi
+
+# Allow 1/16 of RAM, starting background writeback at a quarter of that.
+# Small machines need no storage probe. Keep the old ceiling on slow roots.
+limit=$(( total_kib / 16384 ))
+if (( limit < 64 )); then
+  limit=64
+elif (( limit > 256 )); then
+  if ! fast_root; then
+    limit=256
+  elif (( limit > 512 )); then
+    limit=512
+  fi
+fi
+
+background=$(( limit / 4 ))
+mkdir -p "$dir"
+tmp=$(mktemp "$dir/.omarchy-writeback.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cat >"$tmp" <<CONF
+vm.dirty_background_bytes=$(( background * 1048576 ))
+vm.dirty_bytes=$(( limit * 1048576 ))
+CONF
+chmod 0644 "$tmp"
+mv -f "$tmp" "$conf"
