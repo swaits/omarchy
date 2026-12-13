@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from policy import curve, profiles
-from score import front, scores
+from score import capacity_report, front
 
 
 class TestBench(unittest.TestCase):
@@ -30,12 +30,16 @@ class TestBench(unittest.TestCase):
                 self.assertTrue(64 <= c.dirty <= 512 and c.cap >= 0)
 
     def test_wrong_victim_always_disqualifies(self):
-        row = {"safe": True, "worst_ms": 12, "write_s": 1, "cache_ms": 2, "full_pct": 4}
+        row = {"safe": True, "leak_mib": 896, "worst_ms": 12, "write_s": 1, "cache_ms": 2, "full_pct": 4}
         rows = {(s, i): row.copy() for s in [2, 12] for i in range(3)}
         rows[12, 1]["worst_ms"] = 1000
-        self.assertEqual(scores(rows, [2, 12], range(3)), [12, 1002, 4])
+        groups = {
+            "stock": {s: [row] * 3 for s in (2, 12)},
+            "candidate": {s: [rows[s, i] for i in range(3)] for s in (2, 12)},
+        }
+        self.assertEqual(capacity_report(groups)["scores"]["candidate"], [12, 1002, 4, 0])
         rows[12, 1]["safe"] = False
-        self.assertIsNone(scores(rows, [2, 12], range(3)))
+        self.assertIsNone(capacity_report(groups)["scores"]["candidate"])
         self.assertEqual(set(front({"a": [1, 2], "b": [2, 1], "c": [3, 2], "d": None})), {"a", "b"})
 
     def test_resume_dedup_and_holdout(self):
@@ -53,6 +57,7 @@ class TestBench(unittest.TestCase):
                 "mib": 3901,
                 "policy": vars(policy),
                 "safe": True,
+                "leak_mib": 896,
                 "worst_ms": 2 if name == "stock" else 1,
                 "cache_ms": 3,
                 "write_s": 1,

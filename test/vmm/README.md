@@ -95,11 +95,12 @@ hardware under a representative mix of browser tabs, builds and agents.
 
 Each trial saves its settings, timings, sample count, zram footprint,
 leak progress in 128 MiB increments, guest journal and victim evidence.
-`report.json` and `validation.json` contain three scores in this order.
+`report.json` and `validation.json` contain four scores in this order.
 
 1. Worst compositor stall in milliseconds, including missed probe wakeups.
 2. Milliseconds for the fixed write and read workload together.
 3. Percentage of elapsed measurement time in full memory pressure (PSI).
+4. Worst percentage loss of median allocation headroom relative to stock at the same RAM size. Negative values mean a gain.
 
 Lower is better. Each score is the worst across RAM sizes of the median
 across seeds. A null score means at least one run lacked a confirmed
@@ -149,3 +150,25 @@ the affected arm at that size and from the aggregate front. No performance
 comparison is made against a disqualified control. Infrastructure errors
 interrupt the study. Inspect attempts.jsonl and guest logs before interpreting
 retries. Results live under confirmation/validation.json.
+
+## Interpreting capacity
+
+Run `python3 -B test/vmm/capacity.py OUT` on a saved screen with a confirmation
+design. It writes a separate `capacity.json` from complete blocks only. It checks
+the original scores, follows reused screen trials and lists any newly competitive
+policies absent from confirmation. The original three paired intervals and stop
+rules still cover timing and pressure only. Capacity is exploratory.
+
+The last flushed 128 MiB allocation checkpoint before the leak dies measures
+extra anonymous memory with the idle workload alive. This depends on page
+compressibility and kill timing. It cannot establish that an application could
+keep using that much memory. The optional `stock_floor_front` excludes any
+policy whose median checkpoint falls below stock at even one RAM size.
+
+For a separate disk-swap experiment, test the former 24 GiB target as a
+hypothesis. For zram, estimate the net gain from logical bytes stored minus
+physical bytes used at the same instant. For zswap, count backing slots once
+and subtract the RAM used by the cache. Exclude hibernation-only space.
+Compare these estimates against completed, repeatedly accessed working sets
+at several compressibilities. Record throughput, probe stalls and survival
+during a fixed hold before running the destructive leak test in a fresh VM.

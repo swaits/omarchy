@@ -17,7 +17,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 from machine import boot, image_dir
 from policy import curve, profiles
-from score import front, scores
+from score import capacity_report
 
 HERE = Path(__file__).resolve().parent
 FILES = ["test/vmm/" + f for f in ("guest.py", "worker.py", "policy.py", "configure")] + [
@@ -90,7 +90,7 @@ def search(generations, evaluate):
         ) as opt:
             for line in opt.stdout:
                 score = evaluate("-".join(line.split()))
-                print(*(score or [1e12] * 3), file=opt.stdin, flush=True)
+                print(*(score or [1e12] * 4), file=opt.stdin, flush=True)
             if opt.wait():
                 raise RuntimeError("optimizer failed")
 
@@ -223,21 +223,21 @@ def execute(args, parser, out, sizes, seeds, names):
                 ):
                     raise RuntimeError(f"incomparable guest at {path}")
                 rows[key] = row
-        archive[name] = {"runs": rows, "scores": scores(rows, sizes, seeds)}
-        table = {n: a["scores"] for n, a in archive.items()}
-        per_size = {s: front({n: scores(a["runs"], [s], seeds) for n, a in archive.items()}) for s in sizes}
+        archive[name] = {"runs": rows}
+        summary = capacity_report(
+            {n: {s: [a["runs"][s, seed] for seed in seeds] for s in sizes} for n, a in archive.items()}
+        )
+        archive[name]["scores"] = summary["scores"][name]
         write(
             report,
             {
                 "sizes": sizes,
                 "seeds": seeds,
-                "scores": table,
-                "front": front(table),
-                "by_ram": per_size,
+                **summary,
                 "sources": {n: [r["name"] for r in a["runs"].values()] for n, a in archive.items()},
             },
         )
-        return table[name]
+        return summary["scores"][name]
 
     for name in names:
         evaluate(name)

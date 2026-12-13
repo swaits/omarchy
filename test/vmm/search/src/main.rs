@@ -12,6 +12,7 @@ impl Problem for Memory {
             Objective::minimize("stall"),
             Objective::minimize("work"),
             Objective::minimize("pressure"),
+            Objective::minimize("capacity_loss_pct"),
         ])
     }
 
@@ -27,7 +28,7 @@ impl Problem for Memory {
             .split_whitespace()
             .map(|s| s.parse().unwrap())
             .collect();
-        assert!(scores.len() == 3 && scores.iter().all(|v| v.is_finite()));
+        assert!(scores.len() == 4 && scores.iter().all(|v| v.is_finite()));
         Evaluation::new(scores)
     }
 }
