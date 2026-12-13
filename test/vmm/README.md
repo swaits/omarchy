@@ -113,3 +113,39 @@ for changing a default. Check for host swapping or heavy host load before
 trusting a surprising result.
 
 Run `python3 -B test/vmm/test_bench.py` for the offline policy and ranking tests.
+
+## Confirming a noisy screen
+
+After the screen finishes successfully, save its final report and run the
+paired confirmation instead of the quick validation described above.
+
+```sh
+cp ~/vmm-search/report.json ~/vmm-search/screen.json
+prlimit --core=1:1 -- python3 -B test/vmm/confirm.py ~/vmm-search
+```
+
+The controls are stock and combined. Each aggregate finalist joins them in
+every block. A block uses one new seed at one RAM size, in a randomized arm
+order. Each arm gets a fresh boot even when the effective policies coincide.
+Randomize RAM order too. The runner saves the design before collecting data,
+logs host load, temperatures and swap counters, and on hosts reporting Tctl
+waits for a start temperature of 75 °C or less. Resume with the same command.
+Never mix a changed harness or machine into an existing experiment.
+
+The sampling unit is a block of boots, not a compositor probe. At 16, 24 and
+32 blocks per size, invert the exact sign test for the median paired change
+using binomial order statistics. Bonferroni divides 0.05 over all planned
+looks, sizes, nonstock arms and metrics. Joint coverage assumes independent
+blocks with stable distributions. Serial thermal drift can break this
+assumption. The intervals compare each arm with stock only. Pareto membership
+is descriptive, not a simultaneous claim of superiority over other finalists.
+
+A result is practically similar if the entire interval lies within ±10 ms
+of worst stall, ±5% of fixed work time, or ±2 percentage points of full
+memory pressure, respectively. Intervals strictly beyond the margin indicate
+improvement or regression. Stop a RAM size when all eligible comparisons
+resolve, or retain uncertainty at 32. A failed victim check disqualifies
+the affected arm at that size and from the aggregate front. No performance
+comparison is made against a disqualified control. Infrastructure errors
+interrupt the study. Inspect attempts.jsonl and guest logs before interpreting
+retries. Results live under confirmation/validation.json.
