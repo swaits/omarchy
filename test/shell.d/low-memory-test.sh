@@ -52,19 +52,25 @@ run_high_memory() {
     "$ROOT/bin/omarchy-apply-high-memory" "$@"
 }
 
-# Just below the 56 GiB threshold stays uncapped.
-printf 'MemTotal:       58720255 kB\n' >"$meminfo"
+# Just below the 40 GiB threshold stays uncapped.
+printf 'MemTotal:       41943039 kB\n' >"$meminfo"
 run_high_memory
 [[ ! -e $graphical_cap ]] ||
-  fail "just below 56 GiB stays uncapped"
-pass "just below 56 GiB stays uncapped"
+  fail "just below 40 GiB stays uncapped"
+pass "just below 40 GiB stays uncapped"
 
-# 56 GiB exact threshold writes cap reserving 11 GiB (57344 - 11264 = 46080M).
-printf 'MemTotal:       58720256 kB\n' >"$meminfo"
+# 40 GiB exact threshold writes cap reserving 11 GiB (40960 - 11264 = 29696M).
+printf 'MemTotal:       41943040 kB\n' >"$meminfo"
 run_high_memory
-grep -Fqx 'MemoryMax=46080M' "$graphical_cap" ||
-  fail "56 GiB boundary reserves 11 GiB outside app-graphical.slice" "$(cat "$graphical_cap" 2>/dev/null || true)"
-pass "56 GiB boundary writes app-graphical.slice MemoryMax with 11 GiB reserve"
+grep -Fqx 'MemoryMax=29696M' "$graphical_cap" ||
+  fail "40 GiB boundary reserves 11 GiB outside app-graphical.slice" "$(cat "$graphical_cap" 2>/dev/null || true)"
+pass "40 GiB boundary writes app-graphical.slice MemoryMax with 11 GiB reserve"
+
+# 48 GiB usable, including machines with RAM reserved for an integrated GPU.
+printf "MemTotal:       50331648 kB\n" >"$meminfo"
+run_high_memory
+grep -Fqx "MemoryMax=37888M" "$graphical_cap" || fail "48 GiB cap"
+pass "48 GiB machines keep the same 11 GiB reserve"
 
 # 128 GiB machine (~125 GiB MemTotal) reserves 11 GiB -> 116736M.
 printf 'MemTotal:      131072000 kB\n' >"$meminfo"
