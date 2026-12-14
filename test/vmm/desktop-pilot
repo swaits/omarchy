@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 from calibration import oom_victims
+from tune import LOAD, grid, policy
 
 here = Path(__file__).resolve().parent
 runner = runpy.run_path(str(here / "run"))
@@ -20,13 +21,11 @@ parser.add_argument("--ram", type=int, default=4)
 parser.add_argument("--seed", type=int, default=41)
 parser.add_argument("--policy", default="stock")
 parser.add_argument(
-    "--frames", type=int, default=0, choices=(0, 90, 180, 270, 540, 630, 900, 990, 1260, 1350)
+    "--frames", type=int, default=0, choices=sorted(set(LOAD.values()) | {f + 90 for f in LOAD.values()})
 )
 args = parser.parse_args()
 custom = None
 if args.policy not in runner["profiles"](4096):
-    from tune import LOAD, grid, policy
-
     if args.ram not in LOAD or args.policy not in grid(args.ram):
         parser.error("unknown policy for RAM tier")
 

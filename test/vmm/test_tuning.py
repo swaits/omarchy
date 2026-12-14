@@ -15,7 +15,7 @@ class Tuning(unittest.TestCase):
     def test_grid(self):
         from tune import grid, policy
 
-        for size, mib in [(2, 1953), (4, 3901), (8, 7927), (12, 11946), (16, 15900)]:
+        for size, mib in [(2, 1953), (4, 3901), (8, 7927), (12, 11946), (16, 15900), (32, 31800)]:
             policies = [policy(name, mib) for name in grid(size)]
             self.assertEqual(len(set(policies)), len(policies))
             self.assertIn(profiles(mib)["stock"], policies)
@@ -24,6 +24,37 @@ class Tuning(unittest.TestCase):
             self.assertGreaterEqual(len({p.zram for p in policies}), 2)
             if size <= 4:
                 self.assertNotIn(1000, {p.ttl for p in policies})
+
+    def test_32g_extension(self):
+        from tune import LOAD, campaign, grid, policy
+
+        self.assertEqual(LOAD[32], 2700)
+        self.assertEqual({policy(n, 31800).zram for n in grid(32)}, {8192, 15900})
+        calls = []
+
+        def run(size, frames, seed, name):
+            calls.append((size, frames))
+            return [10, 10, 10, 10, 1]
+
+        self.assertEqual(list(dict(campaign(run, {32: LOAD[32]}))), [32])
+        self.assertEqual(set(calls), {(32, 0), (32, 2700), (32, 2790)})
+
+    def test_low_host_memory_stops_before_attempt(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from tune import measure
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("tune.cool"),
+            patch("tune.host", return_value={"available_gib": 35}),
+            patch("tune.sp.run", side_effect=AssertionError("unexpected boot")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "reserve"):
+                measure(Path(tmp), 32, 2700, 81201, "stock")
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_failure_cannot_win(self):
         from tune import shortlist
@@ -86,7 +117,7 @@ class Tuning(unittest.TestCase):
     def test_every_policy_combination_is_unique_for_detected_memory(self):
         from tune import grid, policy
 
-        for size in (2, 4, 8, 12, 16):
+        for size in (2, 4, 8, 12, 16, 32):
             for mib in range(size * 1024 - 400, size * 1024, 29):
                 values = [policy(n, mib) for n in grid(size)]
                 self.assertEqual(len(values), len(set(values)), (size, mib))

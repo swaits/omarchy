@@ -16,7 +16,7 @@ from policy import profiles
 from score import front
 
 # Same work per policy in a tier. Ordinary desktop is also checked on holdout.
-LOAD = {2: 0, 4: 180, 8: 540, 12: 900, 16: 1260}
+LOAD = {2: 0, 4: 180, 8: 540, 12: 900, 16: 1260, 32: 2700}
 
 
 def policy(name, mib):
@@ -24,10 +24,15 @@ def policy(name, mib):
     if name in base:
         return base[name]
     swap, q, codec, ttl, dirty = map(int, name.split("-"))
+    # Zero preserves the baseline. Half RAM deliberately crosses the old
+    # 8 GiB ceiling at 32 GiB. Larger fractions keep the small-tier cap.
+    zram = base["stock"].zram if q == 0 else mib * q // 4
+    if q > 2:
+        zram = min(8192, zram)
     return replace(
         base["stock"],
         swap=swap,
-        zram=min(8192, mib * q // 4),
+        zram=zram,
         codec=("lzo-rle", "zstd")[codec],
         ttl=ttl,
         dirty=dirty,
@@ -35,9 +40,10 @@ def policy(name, mib):
 
 
 def grid(size):
+    quarters = {2: (4, 8), 4: (4, 8), 8: (2, 4), 12: (2, 4), 16: (1, 2), 32: (0, 2)}
     axes = (
         (60, 100, 150) if size <= 8 else (1, 60, 120),
-        (4, 8) if size <= 4 else (2, 4) if size < 16 else (1, 2),
+        quarters[size],
         (0, 1),
         (0, 250) if size <= 4 else (0, 1000),
         (128, 256) if size <= 4 else (256, 512),
@@ -94,6 +100,8 @@ def measure(root, size, frames, seed, name):
             raise RuntimeError(f"incomplete attempt: inspect {folder}")
         cool()
         before = host()
+        if before["available_gib"] < size + 4:
+            raise RuntimeError(f"insufficient memory for {size} GiB guest and 4 GiB host reserve")
         with folder.with_suffix(".log").open("x") as log:
             completed = sp.run(
                 [
@@ -213,11 +221,11 @@ def tier(size, frames):
     )
 
 
-def campaign(run):
+def campaign(run, loads=LOAD):
     # Every active tier gets one turn per round. Mixing the order avoids
     # repeatedly assigning the same tier the first (coolest) boot.
     rng = random.Random(8342)
-    tiers = {size: tier(size, frames) for size, frames in LOAD.items()}
+    tiers = {size: tier(size, frames) for size, frames in loads.items()}
     pending = {s: next(stream) for s, stream in tiers.items()}
     while pending:
         sizes = list(pending)
@@ -236,9 +244,11 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--boots", type=int, default=24, help="fresh boots this invocation")
     parser.add_argument("--plan", action="store_true")
+    parser.add_argument("--ram", type=int, choices=sorted(LOAD), help="run only this GiB tier")
     args = parser.parse_args()
+    loads = LOAD if args.ram is None else {args.ram: LOAD[args.ram]}
     if args.plan:
-        for size, frames in LOAD.items():
+        for size, frames in loads.items():
             print(size, frames, len(grid(size)), order(size)[:7])
         return
     root = args.out.resolve()
@@ -246,7 +256,7 @@ def main():
     lock = (root / ".lock").open("a")
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     revision = sp.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip()
-    manifest = {"revision": revision, "grid": {str(s): order(s) for s in LOAD}}
+    manifest = {"revision": revision, "grid": {str(s): order(s) for s in loads}}
     if (root / "design.json").exists() and read(root / "design.json") != manifest:
         raise RuntimeError("search design changed")
     write(root / "design.json", manifest)
@@ -278,7 +288,7 @@ def main():
         write(progress, list(totals.values()))
         return data["scores"]
 
-    for size, report in campaign(run):
+    for size, report in campaign(run, loads):
         write(root / f"{size}G.json", report)
     write(root / "finished.json", {"boots": len(totals)})
 

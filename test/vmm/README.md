@@ -241,7 +241,10 @@ Two blocks check feasibility and variability, not statistical significance.
 ## Searching independently by RAM tier
 
 Use `prlimit --core=1:1 -- python3 -B test/vmm/tune.py OUT --plan` to list
-the designs. Without `--plan`, each invocation runs up to 24 fresh serial
+the designs. Use a fresh output directory and `--ram 32` to run only the
+32 GiB extension without repeating smaller tiers. Reserve at least 36 GiB
+of available host memory for this tier, including the 4 GiB host margin.
+Without `--plan`, each invocation runs up to 24 fresh serial
 boots. Repeat with the same OUT and commit to continue. The directory lock
 prevents overlapping writers. Inspect unclassified failures before proceeding.
 
@@ -256,9 +259,12 @@ finite zram grid, not a claim about all possible hardware or kernel settings.
 | 8 | 60, 100, 150 | ½, 1 | 0, 1000 | 256, 512 | 540 |
 | 12 | 1, 60, 120 | ½, 1 | 0, 1000 | 256, 512 | 900 |
 | 16 | 1, 60, 120 | ¼, ½ | 0, 1000 | 256, 512 | 1260 |
+| 32 | 1, 60, 120 | stock, ½ | 0, 1000 | 256, 512 | 2700 |
 
-Each row tests zstd and lzo-rle, with zram capped at 8192 MiB. The candidate
-code encodes swappiness, zram quarter units, codec (0 lzo-rle, 1 zstd), TTL
+Each row tests zstd and lzo-rle. The 32 GiB tier compares the stock 8192 MiB
+against half of usable RAM, deliberately allowing more than 8192 MiB.
+Smaller tiers retain their original 8192 MiB ceiling. The candidate
+code encodes swappiness, zram quarter units (0 keeps stock), codec (0 lzo-rle, 1 zstd), TTL
 in milliseconds and dirty ceiling in MiB. The guest verifies effective values.
 The standalone MGLRU ablation retains 1000 ms for reproduction. The combined
 candidate leaves TTL at stock through 4096 MiB after Chrome OOMs at 2 GiB. It also keeps zstd up to 2048 MiB.
