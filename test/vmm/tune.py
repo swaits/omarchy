@@ -161,69 +161,74 @@ def aggregate(rows):
     return [statistics.median(col) for col in zip(*rows, strict=True)]
 
 
+def tier(size, frames):
+    table = {}
+    for name in order(size):
+        table[name] = yield frames, 81201, name
+    if not table["stock"]:
+        raise RuntimeError(f"stock failed at {size}G; review this workload")
+    # Independent pass on both the pressure workload and ordinary desktop.
+    finalists = shortlist(table)
+    holdouts = {}
+    for load in sorted({0, frames}):
+        measurements = {n: [] for n in ["stock", *finalists]}
+        for seed in (82301, 82302):
+            names = list(measurements)
+            random.Random(132 + size + load).shuffle(names)
+            if seed == 82302:
+                names.reverse()
+            for n in names:
+                if None not in measurements[n]:
+                    measurements[n].append((yield load, seed, n))
+        holdouts[load] = {n: aggregate(v) for n, v in measurements.items()}
+    # Provisional only. A failed holdout never qualifies, even if its median is fast.
+    eligible = []
+    for n in ["stock", *finalists]:
+        if all(
+            arm[n]
+            and arm["stock"]
+            and all(a <= b + max(f, b * 0.05) for a, b, f in zip(arm[n], arm["stock"], (10, 0, 0.1, 0, 1)))
+            for arm in holdouts.values()
+        ):
+            eligible.append(n)
+    # One further fixed capacity step. A crash is a censored load limit,
+    # never a reason to drop a lower-load observation.
+    limit = frames + 90
+    capacity = {}
+    for name in eligible:
+        capacity[name] = yield limit, 83401, name
+    if capacity.get("stock"):
+        eligible = [n for n in eligible if capacity[n]]
+    return (
+        size,
+        {
+            "screen": table,
+            "front": front(table),
+            "finalists": finalists,
+            "holdouts": holdouts,
+            "extra_frames": limit,
+            "capacity_check": capacity,
+            "eligible": eligible,
+        },
+    )
+
+
 def campaign(run):
-    # Screen within tier only. Single-seed front is exploratory.
-    # Give both small tiers early coverage, without ranking incomplete screens.
-    tables = {size: {} for size in LOAD}
-    for size in (2, 4):
-        for name in ("combined", "stock") if size == 2 else ("stock", "combined"):
-            tables[size][name] = run(size, LOAD[size], 81201, name)
-    for size in (2, 4):
-        for name in order(size)[1:7]:
-            tables[size][name] = run(size, LOAD[size], 81201, name)
-    for size, frames in LOAD.items():
-        table = tables[size]
-        for name in order(size):
-            if name not in table:
-                table[name] = run(size, frames, 81201, name)
-        if not table["stock"]:
-            raise RuntimeError(f"stock failed at {size}G; review this workload")
-        # Independent pass on both the pressure workload and ordinary desktop.
-        finalists = shortlist(table)
-        holdouts = {}
-        for load in sorted({0, frames}):
-            measurements = {n: [] for n in ["stock", *finalists]}
-            for seed in (82301, 82302):
-                names = list(measurements)
-                random.Random(132 + size + load).shuffle(names)
-                if seed == 82302:
-                    names.reverse()
-                for n in names:
-                    if None not in measurements[n]:
-                        measurements[n].append(run(size, load, seed, n))
-            holdouts[load] = {n: aggregate(v) for n, v in measurements.items()}
-        # Provisional only. A failed holdout never qualifies, even if its median is fast.
-        eligible = []
-        for n in ["stock", *finalists]:
-            if all(
-                arm[n]
-                and arm["stock"]
-                and all(
-                    a <= b + max(f, b * 0.05) for a, b, f in zip(arm[n], arm["stock"], (10, 0, 0.1, 0, 1))
-                )
-                for arm in holdouts.values()
-            ):
-                eligible.append(n)
-        # One further fixed capacity step. A crash is a censored load limit,
-        # never a reason to drop a lower-load observation.
-        limit = frames + 90
-        capacity = {}
-        for name in eligible:
-            capacity[name] = run(size, limit, 83401, name)
-        if capacity.get("stock"):
-            eligible = [n for n in eligible if capacity[n]]
-        yield (
-            size,
-            {
-                "screen": table,
-                "front": front(table),
-                "finalists": finalists,
-                "holdouts": holdouts,
-                "extra_frames": limit,
-                "capacity_check": capacity,
-                "eligible": eligible,
-            },
-        )
+    # Every active tier gets one turn per round. Mixing the order avoids
+    # repeatedly assigning the same tier the first (coolest) boot.
+    rng = random.Random(8342)
+    tiers = {size: tier(size, frames) for size, frames in LOAD.items()}
+    pending = {s: next(stream) for s, stream in tiers.items()}
+    while pending:
+        sizes = list(pending)
+        rng.shuffle(sizes)
+        for size in sizes:
+            result = run(size, *pending[size])
+            try:
+                pending[size] = tiers[size].send(result)
+            except StopIteration as done:
+                del pending[size]
+                yield done.value
 
 
 def main():
@@ -248,7 +253,8 @@ def main():
     seen = {}
     workflows = set()
     browsers = set()
-    totals = []
+    progress = root / "progress.json"
+    totals = {r["trial"]: r for r in read(progress)} if progress.exists() else {}
     fresh = 0
 
     def run(size, frames, seed, name):
@@ -268,8 +274,8 @@ def main():
             browsers.add(data["browser"])
         if len(workflows) != 1 or len(browsers) > 1:
             raise ValueError("guest software changed")
-        totals.append({k: data[k] for k in ("trial", "status", "scores", "host_swap_changed")})
-        write(root / "progress.json", totals)
+        totals[key] = {k: data[k] for k in ("trial", "status", "scores", "host_swap_changed")}
+        write(progress, list(totals.values()))
         return data["scores"]
 
     for size, report in campaign(run):

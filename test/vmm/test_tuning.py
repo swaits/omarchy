@@ -123,3 +123,22 @@ class Tuning(unittest.TestCase):
             )
             with patch.object(tune.sp, "run", side_effect=AssertionError("unexpected retry")):
                 self.assertIsNone(tune.measure(root, 2, 0, 81201, "100-4-1-250-256")["scores"])
+
+    def test_equal_tier_rounds(self):
+        from tune import LOAD, campaign
+
+        calls = []
+
+        def run(size, frames, seed, name):
+            calls.append((size, seed))
+            return [10, 10, 10, 10, 1] if name == "stock" else [9, 9, 9, 9, 0]
+
+        list(campaign(run))
+        for seed in (81201, 82301, 82302, 83401):
+            self.assertEqual({s for s, b in calls if b == seed}, set(LOAD))
+        # A tier may enter validation one round earlier or finish sooner.
+        # Count every actual round, including all holdouts and capacity tests.
+        while calls:
+            active = {s for s, _ in calls}
+            self.assertEqual({s for s, _ in calls[: len(active)]}, active)
+            del calls[: len(active)]
