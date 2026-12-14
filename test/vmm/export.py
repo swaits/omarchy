@@ -37,7 +37,8 @@ def export(scope, frames):
             "-filter_complex_threads",
             "2",
             "-readrate",
-            "1.25",
+            # Pace short clips across the tab-return interval too.
+            str(min(1.25, frames / 450)),
             "-stream_loop",
             "-1",
             "-i",

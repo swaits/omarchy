@@ -237,3 +237,45 @@ Each block shuffles the load order. Each policy goes first once per load.
 Review failed boots, host swap changes, delivered frames, tab latency,
 build duration and actual swap traffic before interpreting the comparison.
 Two blocks check feasibility and variability, not statistical significance.
+
+## Searching independently by RAM tier
+
+Use `prlimit --core=1:1 -- python3 -B test/vmm/tune.py OUT --plan` to list
+the designs. Without `--plan`, each invocation runs up to 24 fresh serial
+boots. Repeat with the same OUT and commit to continue. The directory lock
+prevents overlapping writers. Inspect unclassified failures before proceeding.
+
+The first pass enumerates the Cartesian product at each tier. The stock
+policy and the hand-designed candidate are included once each. This is a
+finite zram grid, not a claim about all possible hardware or kernel settings.
+
+| Nominal GiB | Swappiness | Zram fraction of usable RAM | MGLRU minimum TTL (ms) | Dirty ceiling (MiB) | Export frames |
+|---|---|---|---|---|---|
+| 2 | 60, 100, 150 | 1, 2 | 0, 250 | 128, 256 | 0 |
+| 4 | 60, 100, 150 | 1, 2 | 0, 250 | 128, 256 | 180 |
+| 8 | 60, 100, 150 | ½, 1 | 0, 1000 | 256, 512 | 540 |
+| 12 | 1, 60, 120 | ½, 1 | 0, 1000 | 256, 512 | 900 |
+| 16 | 1, 60, 120 | ¼, ½ | 0, 1000 | 256, 512 | 1260 |
+
+Each row tests zstd and lzo-rle, with zram capped at 8192 MiB. The candidate
+code encodes swappiness, zram quarter units, codec (0 lzo-rle, 1 zstd), TTL
+in milliseconds and dirty ceiling in MiB. The guest verifies effective values.
+The standalone MGLRU ablation retains 1000 ms for reproduction. The combined
+candidate leaves TTL at stock through 4096 MiB after Chrome OOMs at 2 GiB. It also keeps zstd up to 2048 MiB.
+Short export cases are paced across the foreground interval.
+
+The score vector minimizes worst switch across stages, summed terminal work
+seconds, cumulative full pressure seconds, verified export seconds and worst
+stage frame-rate shortfall from 30 fps. Reject failed or unsafe boots and
+exports overlapping fewer than 29 switches. Check all five scores separately.
+Rank the observed Pareto front by largest normalized regression then sum of
+normalized changes, with denominator floors of 100 ms, 1 s, 1 s, 1 s and 1 fps.
+Up to three challengers receive two fresh counterbalanced seeds against
+stock on the common desktop and the tier load. A pair of seed medians is
+exploratory. Eligibility requires no failed holdout and no median regression
+over 5% or the corresponding absolute tolerance, whichever is larger
+(10 ms, 0 s, 0.1 s, 0 s and 1 fps). The extra capacity check adds 90 frames
+to the tier workload. If stock passes it, challengers must pass too.
+This is a discrete completion test, not a measurement of maximum usable RAM.
+Inspect per-boot host swap changes and confirm finalists independently before
+recommending settings. No search result changes the live host.

@@ -33,10 +33,17 @@ def profiles(mib):
         "writeback": {"dirty": min(512, max(64, mib // 16))},
         "cap": {"cap": mib - 11264 if mib >= 40960 else 0},
     }
+    combined = replace(stock, **{k: x for v in changes.values() for k, x in v.items()})
+    # The one-second protection caused Chrome OOMs with stock zram at 2 GiB.
+    # Keeping lzo-rle after removing it still produced multi-second tab stalls.
+    if mib <= 4096:
+        combined = replace(combined, ttl=0)
+    if mib <= 2048:
+        combined = replace(combined, codec=stock.codec)
     return {
         "stock": stock,
         **{k: replace(stock, **v) for k, v in changes.items()},
-        "combined": replace(stock, **{k: x for v in changes.values() for k, x in v.items()}),
+        "combined": combined,
     }
 
 
